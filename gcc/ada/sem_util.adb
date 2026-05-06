@@ -18924,9 +18924,9 @@ package body Sem_Util is
       end if;
    end Not_Fully_Declared_Part;
 
-   ----------------------------------
-   -- Is_In_Outlined_Parallel_Subp --
-   ----------------------------------
+   ----------------------------------------
+   -- Is_In_Outlined_Parallel_Subprogram --
+   ----------------------------------------
 
    function Is_In_Outlined_Parallel_Subprogram (N : Node_Id)
      return Boolean
