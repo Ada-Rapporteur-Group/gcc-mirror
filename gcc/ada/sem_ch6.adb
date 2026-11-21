@@ -3598,23 +3598,19 @@ package body Sem_Ch6 is
          function Get_Return_Stmt_Expr (R : Node_Id) return Node_Id is
          begin
             --  In cases where the return statement has no
-            --  return expression, the Return_Val is not needed
+            --  return expression, the Return_Val is not needed.
 
-            if No (Expression (R)) then
+            if No (Expression (R))
+              or else (Is_BIP and then not Requires_SS)
+            then
                pragma Assert (No (Return_Val));
                null;
 
-            --  Rewrite secondary stack returns as allocator expressions
+            --  Rewrite secondary stack returns as allocator expressions.
 
             --     Return_Val := new RETURN_TYPE'(RETURN_EXPR);
 
-            --  TODO: more docs for this
-
-            elsif (Requires_SS
-              and then ((Present (Procedure_To_Call (R))
-                and then Procedure_To_Call (R) = RTE (RE_SS_Allocate))))
-              or else Requires_Fin
-            then
+            elsif Requires_SS then
                declare
                   Return_Expr : constant Node_Id := Make_Allocator (Loc,
                     Expression => Make_Qualified_Expression (Loc,
@@ -3625,26 +3621,6 @@ package body Sem_Ch6 is
                   Set_No_Initialization (Return_Expr);
                   return Return_Expr;
                end;
-
-            --  A secondary stack allocation is already being handled
-            --  if the return requires the secondary stack but doesn't
-            --  specify a procedure to call. In this case, set the
-            --  return expression to a reference.
-
-            --     Return_Val := RETURN_ACCESS_TYPE'(
-            --        RETURN_EXPR'Unrestricted_Access);
-
-            --  The same is true for build-in-place values. BIP
-            --  values are already stored where they should be and
-            --  do not require any additional allocations.
-
-            elsif Requires_SS or else Is_BIP then
-               return Make_Qualified_Expression (Loc,
-                 Subtype_Mark     => New_Occurrence_Of (
-                   Etype (Return_Typ), Loc),
-                 Expression       => Make_Attribute_Reference (Loc,
-                   Prefix         => Relocate_Node (Expression (R)),
-                   Attribute_Name => Name_Unrestricted_Access));
 
             --  In the case of a regular return statement, just set
             --  the return value to the return expression
@@ -3975,6 +3951,32 @@ package body Sem_Ch6 is
             if Etype (Enclosing_Sub) = Standard_Void_Type then
                Return_Alt_Id := New_Early_Exit_Case (
                  Make_Simple_Return_Statement (Loc));
+
+            --  Generate the exit action for BIP return objects that do
+            --  not use the secondary stack.
+
+            --  If the function is build-in-place, our exit action should
+            --  return the BIP formal. We don't generate assignment statements
+            --  for BIP returns.
+
+            elsif Is_BIP and then not Requires_SS then
+               declare
+                  Formal     : constant Entity_Id :=
+                    Build_In_Place_Formal (
+                      Enclosing_Sub, BIP_Object_Access);
+                  Lim_Return : constant Node_Id   :=
+                    Make_Simple_Return_Statement (Loc,
+                      Make_Explicit_Dereference (Loc,
+                        Prefix => New_Occurrence_Of (Formal, Loc)));
+               begin
+                  --  We need to mark this return as being from an extended
+                  --  return to prevent semenatic errors. Besides, any BIP
+                  --  returns up until here should have been in extended
+                  --  returns anyway.
+
+                  Set_Comes_From_Extended_Return_Statement (Lim_Return);
+                  Return_Alt_Id := New_Early_Exit_Case (Lim_Return);
+               end;
 
             --  We need to create a variable that stores return values if
             --  the parallel construct's original enclosing scope is a
