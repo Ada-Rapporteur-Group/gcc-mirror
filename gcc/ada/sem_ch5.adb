@@ -4358,25 +4358,11 @@ package body Sem_Ch5 is
                --  Move parallel loop into an outlined procedure and
                --  generate its associated calls to LWT.
 
-               if Expander_Active and then Present (Iter_Spec) then
+               if Present (Iter_Spec) then
                   Prepare_Iter_Spec (Iter_Spec);
 
-               elsif Expander_Active then
-                  Prepare_Loop_Param (Param_Spec);
-
-               --  Pre-analyze a copy of the loop sequentially if the
-               --  expander is inactive. Return statements that return
-               --  generic type formals can cause issues because we don't
-               --  know if the return type requires secondary stack handling.
-
                else
-                  declare
-                     L_Copy : constant Node_Id := New_Copy_Tree (N);
-                  begin
-                     Set_Parent (L_Copy, Parent (N));
-                     Set_Is_Parallel (Iteration_Scheme (L_Copy), False);
-                     Analyze (L_Copy);
-                  end;
+                  Prepare_Loop_Param (Param_Spec);
                end if;
 
                Stop_Processing := True;
@@ -5024,11 +5010,6 @@ package body Sem_Ch5 is
       --  This entails wrapping the parallel block inside an
       --  outlined procedure.
 
-      procedure Analysis_Helper (N : Node_Id; Suppress_Parallel : Boolean);
-      --  Helper function that handles parallel suppression. In generic
-      --  contexts, we want to be able to skip expansion and pre-analyze
-      --  the parallel block sequentially
-
       --------------------
       -- Wrap_Seq_Block --
       --------------------
@@ -5168,71 +5149,47 @@ package body Sem_Ch5 is
 
       end Outline_Block;
 
-      ---------------------
-      -- Analysis_Helper --
-      ---------------------
-
-      procedure Analysis_Helper (N : Node_Id; Suppress_Parallel : Boolean) is
-         Branch_Node   : Node_Id             := First (Parallel_Branches (N));
-         Lwt_Available : constant Boolean    := not Suppress_Parallel
-           and then RTE_Available (RE_Par_Range_Loop_With_Early_Exit);
-         Chunk_Spec    : constant Node_Id    := Chunk_Specification (N);
-
-      begin
-         if Present (Chunk_Spec) then
-            Analyze_Chunk_Specification (Chunk_Spec);
-         end if;
-
-         --  Pre-analysis parallel expansion
-
-         if not In_Outlined_Parallel (N) and then Lwt_Available then
-            --  Wrap the parallel do block in an outlined procedure if
-            --  the expander is active.
-
-            if Expander_Active then
-               Outline_Block (N);
-
-            --  Analyze a copy of the block sequentially if the expander
-            --  isn't active. As with parallel for loops, we encounter
-            --  issues when expanding parallel blocks inside generic
-            --  contexts.
-
-            else
-               declare
-                  B_Copy : constant Node_Id := New_Copy_Tree (N);
-               begin
-                  Set_Parent (B_Copy, Parent (N));
-                  Analysis_Helper (B_Copy, True);
-               end;
-            end if;
-
-         --  Pre-analysis expansion for the fallback
-
-         elsif Present (Parallel_Declarations (N))
-           and then not Is_Empty_List (Parallel_Declarations (N))
-         then
-            Wrap_Seq_Block (N);
-
-         --  Analyze the parallel block in whatever scope its currently in.
-         --  This part happens after the pre-analysis transformation.
-
-         else
-            while Present (Branch_Node) loop
-               Analyze_Statements (Statements (Branch_Node));
-               Next (Branch_Node);
-            end loop;
-
-            --  Warn the user if sequential expansion is used
-
-            if not In_Outlined_Parallel (N) and not Suppress_Parallel then
-               Error_Msg_N ("LWT library not found. Parallel block " &
-                 "will execute sequentially??", N);
-            end if;
-         end if;
-      end Analysis_Helper;
+      Branch_Node : Node_Id          := First (Parallel_Branches (N));
+      Chunk_Spec  : constant Node_Id := Chunk_Specification (N);
 
    begin
-      Analysis_Helper (N, False);
+      if Present (Chunk_Spec) then
+         Analyze_Chunk_Specification (Chunk_Spec);
+      end if;
+
+      --  Pre-analysis parallel expansion
+
+      if not In_Outlined_Parallel (N)
+        and then RTE_Available (RE_Par_Range_Loop_With_Early_Exit)
+      then
+         --  Wrap the parallel do block in an outlined procedure if
+         --  the expander is active.
+
+         Outline_Block (N);
+
+      --  Pre-analysis expansion for the sequential fallback
+
+      elsif Present (Parallel_Declarations (N))
+        and then not Is_Empty_List (Parallel_Declarations (N))
+      then
+         Wrap_Seq_Block (N);
+
+      --  Analyze the parallel block in whatever scope its currently in.
+      --  This part happens after the pre-analysis transformation.
+
+      else
+         while Present (Branch_Node) loop
+            Analyze_Statements (Statements (Branch_Node));
+            Next (Branch_Node);
+         end loop;
+
+         --  Warn the user if sequential expansion is used
+
+         if not In_Outlined_Parallel (N) then
+            Error_Msg_N ("LWT library not found. Parallel block " &
+              "will execute sequentially??", N);
+         end if;
+      end if;
    end Analyze_Parallel_Block_Statement;
 
    -------------------------

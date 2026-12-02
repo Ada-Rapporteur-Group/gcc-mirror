@@ -3493,11 +3493,13 @@ package body Sem_Ch6 is
            Enclosing_Subprogram (Scope_Id);
          Is_BIP         : constant Boolean :=
            Is_Build_In_Place_Function (Enclosing_Sub);
-         Requires_Fin   : constant Boolean := Needs_Finalization (
-           Underlying_Type (Etype (Enclosing_Sub)));
+         Enclosing_Typ  : constant Entity_Id := Etype (Enclosing_Sub);
+         Enclosing_Und  : constant Entity_Id :=
+           Underlying_Type (Enclosing_Typ);
          Requires_SS    : constant Boolean :=
            Sec_Stack_Needed_For_Return (Enclosing_Sub)
-             or else Requires_Fin;
+             or else (Present (Enclosing_Und)
+               and then Needs_Finalization (Enclosing_Und));
 
          --------------------
          -- Get_Return_Ind --
@@ -3948,7 +3950,7 @@ package body Sem_Ch6 is
             --    when 1 =>
             --       return;
 
-            if Etype (Enclosing_Sub) = Standard_Void_Type then
+            if Enclosing_Typ = Standard_Void_Type then
                Return_Alt_Id := New_Early_Exit_Case (
                  Make_Simple_Return_Statement (Loc));
 
@@ -4039,7 +4041,7 @@ package body Sem_Ch6 is
                            Make_Access_To_Object_Definition (Loc,
                              All_Present        => True,
                              Subtype_Indication => New_Occurrence_Of (
-                               Etype (Enclosing_Sub), Loc))));
+                               Enclosing_Typ, Loc))));
 
                      --  Create a post call action that dereferences and
                      --  returns Return_Val
@@ -4059,7 +4061,7 @@ package body Sem_Ch6 is
                   --  original enclosing scope returns
 
                   else
-                     Return_Typ := Etype (Enclosing_Sub);
+                     Return_Typ := Enclosing_Typ;
                      Ret_Action := Make_Simple_Return_Statement (Loc,
                        New_Occurrence_Of (Return_Val, Loc));
                   end if;
