@@ -3456,8 +3456,8 @@ package body Sem_Ch5 is
          Iter_Spec  : constant Node_Id := Iterator_Specification (Iter);
          Param_Spec : constant Node_Id := Loop_Parameter_Specification (Iter);
 
-         Lwt_Available : constant Boolean :=
-           Present (Iter) and then Is_Parallel (Iter)
+         Lwt_Available : constant Boolean := Present (Iter)
+           and then Is_Parallel (Iter)
            and then RTE_Available (RE_Par_Range_Loop_With_Early_Exit);
 
          function Has_Sec_Stack_Default_Iterator
@@ -4354,10 +4354,10 @@ package body Sem_Ch5 is
             if In_Outlined_Parallel (N) then
                null;
 
-            --  Outline loop if the loop hasn't been outlined yet
-            --  and LWT is availible
-
             elsif Lwt_Available then
+               --  Move parallel loop into an outlined procedure and
+               --  generate its associated calls to LWT.
+
                if Present (Iter_Spec) then
                   Prepare_Iter_Spec (Iter_Spec);
 
@@ -4998,155 +4998,181 @@ package body Sem_Ch5 is
    --------------------------------------
 
    procedure Analyze_Parallel_Block_Statement (N : Node_Id) is
-      Chunk_Spec  : constant Node_Id    := Chunk_Specification (N);
-      Loc         : constant Source_Ptr := Sloc (N);
-      Branch_Node : Node_Id             := First (Parallel_Branches (N));
+      Loc : constant Source_Ptr := Sloc (N);
+
+      procedure Wrap_Seq_Block (N : Node_Id);
+      --  Pre-analysis expansion for the sequential fallback.
+      --  Moves the parallel block and its associated declarations
+      --  inside an enclosing block statement.
+
+      procedure Outline_Block (N : Node_Id);
+      --  Pre-analysis transformations for parallel expansion.
+      --  This entails wrapping the parallel block inside an
+      --  outlined procedure.
+
+      --------------------
+      -- Wrap_Seq_Block --
+      --------------------
+
+      procedure Wrap_Seq_Block (N : Node_Id) is
+         pragma Assert (not In_Outlined_Parallel (N));
+
+         New_Block : Node_Id;
+         Old_Decls : constant List_Id := Parallel_Declarations (N);
+
+         --  Transforms
+
+         --     ... <PARALLEL_DECLS> ...
+         --     parallel (Chunk_Expr) do
+         --        BRANCH 1
+         --     and
+         --        BRANCH 2
+         --     end do;
+
+         --  into
+
+         --     declare
+         --        ... <PARALLEL_DECLS> ...
+         --     begin
+         --        parallel (Chunk_Expr) do
+         --           BRANCH 1
+         --        and
+         --           BRANCH 2
+         --        end do;
+         --     end;
+      begin
+         Set_Parallel_Declarations (N, No_List);
+         New_Block := Make_Block_Statement (Loc,
+           Declarations => Old_Decls,
+           Handled_Statement_Sequence =>
+             Make_Handled_Sequence_Of_Statements (Loc,
+             Statements => New_List (Relocate_Node (N))));
+
+         Rewrite (N, New_Block);
+         Analyze (N);
+      end Wrap_Seq_Block;
+
+      -------------------
+      -- Outline_Block --
+      -------------------
+
+      procedure Outline_Block (N : Node_Id) is
+         Outlined_Body, Outlined_Spec, Chunk_Arg, Parallel_Call : Node_Id;
+         Branch_Count : constant Nat       := List_Length
+                                                (Parallel_Branches (N));
+         Old_Decls    : constant List_Id   := Parallel_Declarations (N);
+         Spec_Id      : constant Entity_Id := Make_Temporary (Loc, 'P');
+         Low_Param    : constant Entity_Id := Make_Temporary (Loc, 'P');
+         Hi_Param     : constant Entity_Id := Make_Temporary (Loc, 'P');
+         Chunk_Spec   : constant Node_Id   := Chunk_Specification (N);
+
+      begin
+         --  Transforms
+
+         --     ... <PARALLEL_DECLS> ...
+         --     parallel (Chunk_Expr) do
+         --        ...
+         --     and
+         --        ...
+         --     end do;
+
+         --  into
+
+         --     procedure Proc_Name (Low : Longest_Integer;
+         --       Hi : Longest_Integer; Chunk : Positive;
+         --       Loop_Id : Par_Loop_Id)
+         --     is
+         --        ... <PARALLEL_DECLS> ...
+         --     begin
+         --        parallel do
+         --           ...
+         --        and
+         --           ...
+         --        end do;
+         --     end Proc_Name;
+
+         --     Par_Range_Loop_With_Early_Exit (
+         --       Low => 1, High => NUM_BRANCHES_LITERAL,
+         --       Num_Chunks => Chunk_Expr,
+         --       Loop_Body => Proc_Name'Access);
+
+         Set_Parallel_Declarations (N, No_List);
+         Set_Chunk_Specification (N, Empty);
+
+         --  Mark the parallel block as having been moved into
+         --  the outlined scope
+
+         Set_In_Outlined_Parallel (N);
+
+         Chunk_Arg := Process_Chunk_Specification_Int (N, Chunk_Spec);
+         Outlined_Spec := Build_Parallel_Loop_Spec (Loc,
+           Spec_Id     => Spec_Id,
+           Low_Param   => Low_Param,
+           Hi_Param    => Hi_Param,
+           Chunk_Param => Make_Temporary (Loc, 'P'));
+
+         --  Pass loop parameters to N so that they can be accessed
+         --  during expansion.
+
+         Set_Parallel_Low_Bound (N, Low_Param);
+         Set_Parallel_Hi_Bound (N, Hi_Param);
+
+         --  Move the parallel block inside the outlined procedure
+
+         Outlined_Body := Make_Subprogram_Body (Loc,
+           Specification => Outlined_Spec,
+           Declarations => Old_Decls,
+           Handled_Statement_Sequence =>
+             Make_Handled_Sequence_Of_Statements (Loc,
+               Statements => New_List (Relocate_Node (N))));
+         Insert_Before_And_Analyze (N, Outlined_Body);
+
+         --  Build a call to Par_Range_Loop_With_Early_Exit that
+         --  iterates over 1 .. NUM_BRANCHES
+
+         Parallel_Call := Build_Parallel_Call (Loc,
+           Low_Arg => Make_Integer_Literal (Loc, 1),
+           Hi_Arg => Make_Integer_Literal (Loc, Branch_Count),
+           Chunk_Arg => Chunk_Arg,
+           Outlined_Proc => New_Occurrence_Of
+             (Defining_Unit_Name (Outlined_Spec), Loc));
+
+         Rewrite (N, Parallel_Call);
+         Analyze (N);
+
+         --  Insert exit actions case statement after the LWT call
+
+         if Present (Parallel_Exit_Actions (Spec_Id)) then
+            Insert_After_And_Analyze (N,
+              Parallel_Exit_Actions (Spec_Id));
+         end if;
+
+      end Outline_Block;
+
+      Branch_Node : Node_Id          := First (Parallel_Branches (N));
+      Chunk_Spec  : constant Node_Id := Chunk_Specification (N);
+
    begin
       if Present (Chunk_Spec) then
          Analyze_Chunk_Specification (Chunk_Spec);
       end if;
 
-      --  Pre-analysis transformations for parallel expansion.
-      --  This entails wrapping the parallel block inside an
-      --  outlined procedure
-
-      --  Transforms
-
-      --     ... <PARALLEL_DECLS> ...
-      --     parallel (Chunk_Expr) do
-      --        ...
-      --     and
-      --        ...
-      --     end do;
-
-      --  into
-
-      --     procedure Proc_Name (Low : Longest_Integer;
-      --       Hi : Longest_Integer; Chunk : Positive;
-      --       Loop_Id : Par_Loop_Id)
-      --     is
-      --        ... <PARALLEL_DECLS> ...
-      --     begin
-      --        parallel do
-      --           ...
-      --        and
-      --           ...
-      --        end do;
-      --     end Proc_Name;
-
-      --     Par_Range_Loop_With_Early_Exit (
-      --       Low => 1, High => NUM_BRANCHES_LITERAL,
-      --       Num_Chunks => Chunk_Expr,
-      --       Loop_Body => Proc_Name'Access);
+      --  Pre-analysis parallel expansion
 
       if not In_Outlined_Parallel (N)
         and then RTE_Available (RE_Par_Range_Loop_With_Early_Exit)
       then
-         declare
-            Outlined_Body, Outlined_Spec, Chunk_Arg,
-              Parallel_Call : Node_Id;
-            Branch_Count  : constant Nat       := List_Length
-                                                    (Parallel_Branches (N));
-            Old_Decls     : constant List_Id   := Parallel_Declarations (N);
-            Spec_Id       : constant Entity_Id := Make_Temporary (Loc, 'P');
-            Low_Param     : constant Entity_Id := Make_Temporary (Loc, 'P');
-            Hi_Param      : constant Entity_Id := Make_Temporary (Loc, 'P');
-         begin
-            Set_Parallel_Declarations (N, No_List);
-            Set_Chunk_Specification (N, Empty);
+         --  Wrap the parallel do block in an outlined procedure if
+         --  the expander is active.
 
-            --  Mark the parallel block as having been moved into
-            --  the outlined scope
+         Outline_Block (N);
 
-            Set_In_Outlined_Parallel (N);
-
-            Chunk_Arg := Process_Chunk_Specification_Int (N, Chunk_Spec);
-            Outlined_Spec := Build_Parallel_Loop_Spec (Loc,
-              Spec_Id     => Spec_Id,
-              Low_Param   => Low_Param,
-              Hi_Param    => Hi_Param,
-              Chunk_Param => Make_Temporary (Loc, 'P'));
-
-            --  Pass loop parameters to N so that they can be accessed
-            --  during expansion.
-
-            Set_Parallel_Low_Bound (N, Low_Param);
-            Set_Parallel_Hi_Bound (N, Hi_Param);
-
-            --  Move the parallel block inside the outlined procedure
-
-            Outlined_Body := Make_Subprogram_Body (Loc,
-              Specification => Outlined_Spec,
-              Declarations => Old_Decls,
-              Handled_Statement_Sequence =>
-                Make_Handled_Sequence_Of_Statements (Loc,
-                  Statements => New_List (Relocate_Node (N))));
-            Insert_Before_And_Analyze (N, Outlined_Body);
-
-            --  Build a call to Par_Range_Loop_With_Early_Exit that
-            --  iterates over 1 .. NUM_BRANCHES
-
-            Parallel_Call := Build_Parallel_Call (Loc,
-              Low_Arg => Make_Integer_Literal (Loc, 1),
-              Hi_Arg => Make_Integer_Literal (Loc, Branch_Count),
-              Chunk_Arg => Chunk_Arg,
-              Outlined_Proc => New_Occurrence_Of
-                (Defining_Unit_Name (Outlined_Spec), Loc));
-
-            Rewrite (N, Parallel_Call);
-            Analyze (N);
-
-            --  Insert exit actions case statement after the LWT call
-
-            if Present (Parallel_Exit_Actions (Spec_Id)) then
-               Insert_After_And_Analyze (N,
-                 Parallel_Exit_Actions (Spec_Id));
-            end if;
-         end;
-
-      --  Pre-analysis expansion for the sequential fallback.
-      --  Move the parallel block and its associated declarations
-      --  inside an enclosing block statement.
-
-      --  Transforms
-
-      --     ... <PARALLEL_DECLS> ...
-      --     parallel (Chunk_Expr) do
-      --        BRANCH 1
-      --     and
-      --        BRANCH 2
-      --     end do;
-
-      --  into
-
-      --     declare
-      --        ... <PARALLEL_DECLS> ...
-      --     begin
-      --        parallel (Chunk_Expr) do
-      --           BRANCH 1
-      --        and
-      --           BRANCH 2
-      --        end do;
-      --     end;
+      --  Pre-analysis expansion for the sequential fallback
 
       elsif Present (Parallel_Declarations (N))
         and then not Is_Empty_List (Parallel_Declarations (N))
       then
-         pragma Assert (not In_Outlined_Parallel (N));
-
-         declare
-            New_Block : Node_Id;
-            Old_Decls : constant List_Id := Parallel_Declarations (N);
-         begin
-            Set_Parallel_Declarations (N, No_List);
-            New_Block := Make_Block_Statement (Loc,
-              Declarations => Old_Decls,
-              Handled_Statement_Sequence =>
-                Make_Handled_Sequence_Of_Statements (Loc,
-                  Statements => New_List (Relocate_Node (N))));
-            Rewrite (N, New_Block);
-            Analyze (N);
-         end;
+         Wrap_Seq_Block (N);
 
       --  Analyze the parallel block in whatever scope its currently in.
       --  This part happens after the pre-analysis transformation.
