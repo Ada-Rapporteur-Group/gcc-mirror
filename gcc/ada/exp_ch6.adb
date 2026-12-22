@@ -9875,7 +9875,6 @@ package body Exp_Ch6 is
    procedure Set_Enclosing_Sec_Stack_Return
      (N : Node_Id; Skip_Outlined : Boolean := True)
    is
-      --  TODO: document Skip_Outlined
       P : Node_Id := N;
 
    begin
