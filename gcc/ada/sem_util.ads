@@ -2285,6 +2285,9 @@ package Sem_Util is
    --  the definition of "completely defined". Note that "incompletely defined"
    --  is also used in the Ada RM, for example in RM 12.5.1 (1/5).
 
+   function Is_In_Outlined_Parallel_Subprogram (N : Node_Id) return Boolean;
+   --  Returns True if N appears inside an outlined parallel subprogram
+
    function Is_Independent_Object (N : Node_Id) return Boolean;
    --  Determine whether arbitrary node N denotes a reference to an independent
    --  object as per RM C.6(8).
